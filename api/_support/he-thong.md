@@ -30,6 +30,10 @@ bài học đã ghi để không xử lý sai một lỗi đã gặp. Cập nh�
   câu mới nhé". Không tự hứa tăng giới hạn; phụ huynh cần thêm thì chuyển người.
 - ONTAP (soạn câu, đọc bài, Vở Spelling) cần đăng nhập tài khoản và có mạng. Chưa đăng nhập / mất mạng: con vẫn ôn bằng câu tạm trên máy,
   Vở Spelling vẫn "Gõ từ" để chơi.
+- Vở Spelling (07/12/2026): từ vựng con đã học ở môn Tiếng Anh (mục "Thêm bài học hôm nay", các chủ đề "Từ vựng: …") TỰ sang
+  Vở Spelling, mỗi chủ đề một bộ (ghi "Môn Tiếng Anh"); bài mới thêm từ thì bộ tự có thêm từ; ONTAP tự thêm nghĩa + câu ví dụ.
+  Xoá từ hoặc xoá bộ thì không tự quay lại. Mục "Gõ từ" gõ được yêu cầu, mỗi dòng một bộ, vd "40 từ thông dụng về my house";
+  lưu bộ này xong ONTAP làm tiếp bộ sau.
 - Tiếng Anh có "Vở Spelling" (11 trò từ vựng), Thi đấu với bạn bè, Scrabble (luật nhà: một lượt đặt được nhiều từ ở nhiều chỗ,
   mỗi từ phải có nghĩa và chạm chữ đã có; lượt đầu qua ô ★). Người chơi máy là "Bạn ONTAP …" 🤖, luôn kém con một chút.
 

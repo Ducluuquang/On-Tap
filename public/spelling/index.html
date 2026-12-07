@@ -787,6 +787,7 @@ function localLoad() {
   } catch {}
   return false;
 }
+const visibleSets = list => list.filter(s => s && !s.hidden);   // Ôn Tập: bộ đã xoá (dấu "ẩn") không hiện
 function localPersist() { try { localStorage.setItem(KEY_DATA, JSON.stringify(LOCAL)); } catch {} }
 
 async function connectStore() {
@@ -824,7 +825,7 @@ function subscribeAll() {
     } catch (e) { retry(e); }
   } else {
     if (!localLoad() && APP_MODE === "web") { LOCAL.sets = [JSON.parse(JSON.stringify(SAMPLE_SET))]; localPersist(); }
-    S.sets = LOCAL.sets.slice(); S.stats = Object.assign({}, LOCAL.stats); S.setsLoaded = true; onData();
+    S.sets = visibleSets(LOCAL.sets); S.stats = Object.assign({}, LOCAL.stats); S.setsLoaded = true; onData();
   }
 }
 
@@ -846,6 +847,8 @@ async function saveSet(set) {
   };
   if (set.level) body.level = set.level;
   if (set.example) body.example = true;
+  if (set.ontap) { body.ontap = 1; body.ontapSeen = (set.ontapSeen || []).slice(-1000); }   // Ôn Tập: bộ lấy từ môn Tiếng Anh (07/12/2026)
+  if (set.hidden) body.hidden = true;
   if (Store.kind === "cloud") {
     const list = S.sets.slice(), rec = Object.assign({ id: set.id }, body), i = list.findIndex(s => s.id === set.id);
     if (i >= 0) list[i] = rec; else list.push(rec);
@@ -856,7 +859,7 @@ async function saveSet(set) {
   const rec = Object.assign({ id: set.id }, body);
   const i = LOCAL.sets.findIndex(s => s.id === set.id);
   if (i >= 0) LOCAL.sets[i] = rec; else LOCAL.sets.push(rec);
-  localPersist(); S.sets = LOCAL.sets.slice(); onData();
+  localPersist(); S.sets = visibleSets(LOCAL.sets); onData();
 }
 async function deleteSet(id) {
   if (Store.kind === "cloud") {
@@ -871,8 +874,16 @@ async function deleteSet(id) {
     try { await queued("stats/" + id, () => Store.db.doc("stats/" + id).delete()); } catch {}
     return;
   }
-  LOCAL.sets = LOCAL.sets.filter(s => s.id !== id); delete LOCAL.stats[id];
-  localPersist(); S.sets = LOCAL.sets.slice(); S.stats = Object.assign({}, LOCAL.stats); onData();
+  /* Ôn Tập (07/12/2026): bộ lấy từ môn Tiếng Anh không xoá hẳn mà để lại dấu "ẩn" (đồng bộ sang máy khác),
+     để lần mở sau không tự tạo lại bộ con đã xoá. */
+  const old = LOCAL.sets.find(s => s.id === id);
+  if (old && old.ontap) {
+    const tomb = { id, name: old.name, words: [], source: "ontap", topic: old.topic || "", createdAt: old.createdAt || Date.now(), updatedAt: Date.now(),
+      ontap: 1, ontapSeen: (old.ontapSeen || []).slice(-1000), hidden: true };
+    LOCAL.sets = LOCAL.sets.map(s => s.id === id ? tomb : s);
+  } else LOCAL.sets = LOCAL.sets.filter(s => s.id !== id);
+  delete LOCAL.stats[id];
+  localPersist(); S.sets = visibleSets(LOCAL.sets); S.stats = Object.assign({}, LOCAL.stats); onData();
 }
 async function saveStats(setId, st) {
   S.stats = Object.assign({}, S.stats, { [setId]: st });
@@ -921,6 +932,118 @@ function parseTyped(text) {
     seen.add(k); out.push(c);
   }
   return out.slice(0, 200);
+}
+
+/* Ôn Tập (anh yêu cầu 07/12/2026): trong "Gõ từ" gõ được YÊU CẦU, mỗi dòng một bộ, ví dụ
+     "40 từ thông dụng về my house" · "20 từ nâng cao về animals" · "10 idioms about weather" · "từ vựng về my family" (20 từ).
+   Dòng không phải yêu cầu vẫn là từ như cũ. */
+const plainVi = s => String(s || "").normalize("NFD").replace(/[\u0300-\u036f]/g, "").replace(/[đĐ]/g, "d").toLowerCase();
+const REQ_RE = /^(?:(?:hay|cho|tao|lay|them|goi y|tim|xin|lam)\s+(?:minh|em|con|toi|anh|chi|me|bo)?\s*)*(?:(\d{1,3})\s*)?(tu vung|tu moi|tu|words?|vocabulary|vocab|idioms?|thanh ngu|cum tu)\b([^\n]*?)\b(?:ve|about|chu de|theo chu de|topic)\b\s*[:\-–]?\s*(\S.*)$/;
+function parseRequestLine(line) {
+  const s = String(line || "").normalize("NFC").replace(/^\s*(?:[-•*+]|\d+[.)](?=\s+\d))\s*/, "").trim();
+  if (!s) return null;
+  const chars = Array.from(s).map(ch => ch.length > 1 ? " " : ch);   // cùng độ dài với bản bỏ dấu
+  const p = chars.map(ch => plainVi(ch).charAt(0) || " ").join("");
+  const m = REQ_RE.exec(p);
+  if (!m) return null;
+  let topic = chars.slice(p.length - m[4].length).join("").replace(/^["“'‘(]+|["”'’).!?…]+$/g, "").trim();
+  if (!topic || !/[a-z0-9]/i.test(plainVi(topic))) return null;
+  const all = m[2] + " " + m[3];
+  const kind = /idiom|thanh ngu|cum tu/.test(all) ? "idioms" : /nang cao|advanced|kho\b/.test(all) ? "advanced" : "common";
+  let count = m[1] ? Number(m[1]) : 20;
+  count = Math.max(5, Math.min(kind === "idioms" ? 15 : 100, count || 20));
+  return { topic: topic.slice(0, 60), count, kind };
+}
+function parseRequests(text) {
+  const reqs = [], rest = [];
+  for (const line of String(text || "").replace(/\r/g, "").split("\n")) {
+    const r = reqs.length < 10 ? parseRequestLine(line) : null;
+    if (r) reqs.push(r); else rest.push(line);
+  }
+  return { reqs, rest: rest.join("\n") };
+}
+const capFirst = s => { s = String(s || "").trim(); return s.charAt(0).toUpperCase() + s.slice(1); };
+
+/* Ôn Tập (anh duyệt 07/12/2026): TỪ VỰNG MÔN TIẾNG ANH tự sang Vở Spelling. Mỗi chủ đề "Từ vựng: <chủ đề>" trong bản đồ
+   kiến thức của con (khoá ontap.memory.v2::<id con>) thành MỘT bộ từ (id cố định theo chủ đề -> máy nào cũng cùng một bộ).
+   Bài mới thêm từ thì bộ tự có thêm từ. Từ con / phụ huynh đã xoá khỏi bộ không tự quay lại (ontapSeen); bộ đã xoá thì để
+   dấu "ẩn", không tạo lại. ONTAP tự thêm nghĩa + câu ví dụ cho từ còn thiếu (ontapEnrich). */
+const ONTAP_MEM_KEY = "ontap.memory.v2" + (ONTAP_CHILD ? "::" + ONTAP_CHILD : "");
+function hashId(s) { let h = 2166136261; for (let i = 0; i < s.length; i++) { h ^= s.charCodeAt(i); h = Math.imul(h, 16777619); } return (h >>> 0).toString(36); }
+const ontapSetId = topic => "ot-" + hashId(plainVi(topic).replace(/[^a-z0-9]+/g, " ").trim());
+function gradeLevel() {
+  const g = Number((String(ONTAP_INFO.grade || "").match(/\d+/) || [])[0] || 0);
+  return !g ? "k35" : g <= 2 ? "k12" : g <= 5 ? "k35" : g <= 9 ? "k69" : "k1012";
+}
+function ontapVocabTopics() {
+  let mem = [];
+  try { mem = JSON.parse(localStorage.getItem(ONTAP_MEM_KEY) || "[]"); } catch { mem = []; }
+  const out = new Map();
+  for (const c of Array.isArray(mem) ? mem : []) {
+    if (!c || typeof c.name !== "string" || !/tieng anh|english|anh van|anh ngu/.test(plainVi(c.subject))) continue;
+    if (!/^(tu vung|tu moi|vocabulary)\b/.test(plainVi(c.name))) continue;
+    const topic = c.name.replace(/^\s*(từ vựng|từ mới|tu vung|tu moi|vocabulary)\s*[:\-–]?\s*/i, "").trim();
+    if (!topic || !/[a-z0-9]/.test(plainVi(topic))) continue;
+    const words = parseTyped((Array.isArray(c.details) ? c.details : []).join("\n"));
+    const id = ontapSetId(topic), prev = out.get(id);
+    if (prev) { const have = new Set(prev.words.map(w => norm(w.w))); prev.words.push(...words.filter(w => !have.has(norm(w.w)))); }
+    else out.set(id, { id, topic, words });
+  }
+  return [...out.values()];
+}
+function syncOntapVocab() {
+  if (!IN_ONTAP || Store.kind !== "local") return 0;
+  let added = 0;
+  for (const t of ontapVocabTopics()) {
+    if (!t.words.length) continue;
+    const cur = LOCAL.sets.find(s => s.id === t.id);
+    if (cur && cur.hidden) continue;
+    const seen = new Set((cur && cur.ontapSeen) || []);
+    const fresh = t.words.filter(w => !seen.has(norm(w.w)));
+    if (!fresh.length) continue;
+    const have = new Set((cur ? cur.words : []).map(w => norm(w.w)));
+    const add = fresh.filter(w => !have.has(norm(w.w)));
+    const set = cur ? Object.assign({}, cur) : { id: t.id, name: capFirst(t.topic), source: "ontap", topic: t.topic, level: gradeLevel(), createdAt: Date.now(), words: [] };
+    set.words = (set.words || []).concat(add).slice(0, 400);
+    set.ontap = 1; set.ontapSeen = [...seen, ...fresh.map(w => norm(w.w))];
+    saveSet(set);
+    added += add.length;
+  }
+  return added;
+}
+let ontapEnriching = false;
+async function ontapEnrich() {
+  if (!IN_ONTAP || ontapEnriching || !aiReady() || Store.kind !== "local") return;
+  ontapEnriching = true;
+  try {
+    for (const s0 of LOCAL.sets.slice()) {
+      if (!s0.ontap || s0.hidden) continue;
+      const need = s0.words.filter(w => w.w && (!w.vi || !w.ex)).slice(0, 60);
+      if (!need.length) continue;
+      const tried = Object.assign({}, prefs.otTry || {});
+      if (tried[s0.id] && Date.now() - tried[s0.id] < 6 * 3600 * 1000) continue;   // lỗi / thiếu thì 6 giờ sau mới thử lại
+      tried[s0.id] = Date.now(); prefs.otTry = tried; savePrefs();
+      const got = new Map(), byOrig = new Map(need.map(w => [norm(w.w), w]));
+      let k = 0;
+      await aiLines({ mode: "enrich", items: need.map(w => ({ w: w.w, vi: w.vi || "" })) }, {
+        onItem: o => {
+          const src = byOrig.get(norm(o.orig || "")) || byOrig.get(norm(o.w)) || need[k];
+          k++;
+          const it = cleanItem(Object.assign({}, o, { w: src ? src.w : "" }));
+          if (src && it) got.set(norm(src.w), it);
+        },
+        onMeta: () => {},
+      });
+      const cur = LOCAL.sets.find(s => s.id === s0.id);
+      if (!cur || cur.hidden || !got.size) continue;
+      const words = cur.words.map(w => {
+        const it = got.get(norm(w.w)); if (!it) return w;
+        const n = Object.assign({}, w, { vi: w.vi || it.vi, ex: w.ex || it.ex, e: w.e || it.e || "" });
+        return n;
+      });
+      await saveSet(Object.assign({}, cur, { words }));
+    }
+  } catch {} finally { ontapEnriching = false; }
 }
 
 function weakSet(set) {
@@ -1094,6 +1217,7 @@ async function connectAI() {
   }
   AI.checked = true;
   if (S.view === "create") renderCreate();
+  if (IN_ONTAP) ontapEnrich();   // Ôn Tập: thêm nghĩa + câu ví dụ cho từ lấy từ môn Tiếng Anh
 }
 const aiReady = () => !!AI.ask && !AI.denied;
 
@@ -1354,7 +1478,7 @@ function gameCardHtml(g, set) {
 }
 
 /* ---------- Word sets ---------- */
-const SRC = { typed: "Tự gõ", topic: "Theo chủ đề", photo: "Chụp vở" };
+const SRC = { typed: "Tự gõ", topic: "Theo chủ đề", photo: "Chụp vở", ontap: "Môn Tiếng Anh" };
 function setsHtml() {
   const list = S.sets.slice().sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0)), today = dayNum();
   const rows = list.map(s => {
@@ -1449,6 +1573,7 @@ function inputHtml(c) {
     h += `<div class="field"><label for="c-text">Danh sách từ</label>
       <textarea id="c-text" class="inp" autocomplete="off" autocapitalize="none" spellcheck="false" placeholder="apple, banana, orange&#10;elephant - con voi&#10;tiger: con hổ">${esc(c.text)}</textarea></div>
       <p class="muted small" style="margin:8px 0 0">Cách nhau bằng dấu phẩy hoặc xuống dòng. Muốn ghi nghĩa thì viết sau dấu “-” hoặc “:”.</p>
+      ${ai ? '<p class="muted small" style="margin:6px 0 0" id="c-reqhint">Hoặc nhờ ONTAP tìm từ, mỗi dòng một bộ: “40 từ thông dụng về my house”.</p>' : ""}
       ${ai ? `<label class="toggle"><input type="checkbox" id="c-enrich" ${c.enrich ? "checked" : ""}> Nhờ ONTAP thêm nghĩa, câu ví dụ và soát lỗi chính tả</label>` : ""}
       <div class="row" style="margin-top:16px"><button class="btn primary" id="c-go" type="button">Tạo bộ từ</button></div>`;
   } else if (c.mode === "topic") {
@@ -1491,6 +1616,7 @@ function reviewHtml(c, editing) {
   const back = c.expand ? '<button class="btn ghost" id="c-again" type="button">Chọn loại từ khác</button>'
     : editing ? (c.confirmDel ? "" : '<button class="btn danger" id="c-del" type="button">Xóa bộ từ</button>')
     : '<button class="btn ghost" id="c-restart" type="button">Nhập lại từ đầu</button>';
+  if (c.queueTotal > 1 && !c.expand && !editing) h += `<div class="note" id="c-queue">Bộ ${c.queueN}/${c.queueTotal}.${c.queue && c.queue.length ? " Lưu bộ này xong, ONTAP làm tiếp bộ sau." : ""}</div>`;   // Ôn Tập
   h += `<div class="sheet">${head}
     <div class="lbl" style="margin:18px 0 10px">${c.expand ? "Từ mới" : "Danh sách từ"} · <span id="c-n">${n}</span></div>
     <div class="rev" id="c-rev">${c.words.map(revRowHtml).join("")}</div>
@@ -1526,7 +1652,17 @@ function setNameIfAuto(c, name) {
 async function runCreate() {
   const c = S.create; c.error = "";
   if (c.mode === "type") {
-    const items = parseTyped(c.text);
+    /* Ôn Tập (07/12/2026): dòng yêu cầu ("40 từ thông dụng về my house") -> mỗi dòng một bộ do ONTAP chọn từ.
+       Từ gõ thường (nếu có) thành bộ đầu tiên; lưu bộ nào xong thì ONTAP làm tiếp bộ sau (c.queue). */
+    const { reqs, rest } = parseRequests(c.text);
+    if (reqs.length) {
+      if (!aiReady()) { c.error = `“${reqs[0].count} từ về ${reqs[0].topic}” là yêu cầu nhờ ONTAP tìm từ, nhưng ONTAP đang tắt. Hãy gõ thẳng các từ tiếng Anh.`; renderCreate(); return; }
+      const typed = parseTyped(rest);
+      c.queue = reqs.slice(); c.queueTotal = reqs.length + (typed.length ? 1 : 0); c.queueN = 0;
+      if (!typed.length) return startQueued(c);
+      c.queueN = 1;
+    }
+    const items = parseTyped(reqs.length ? rest : c.text);
     if (!items.length) { c.error = "Chưa thấy từ tiếng Anh nào. Gõ các từ cách nhau bằng dấu phẩy hoặc xuống dòng."; renderCreate(); return; }
     c.words = items; c.source = "typed"; c.step = "review";
     if (!c.name) c.name = "Bộ từ " + ddmm();
@@ -1545,6 +1681,20 @@ async function runCreate() {
   if (AI.images && AI.images.maxInputBytes && c.file.size > AI.images.maxInputBytes) { c.error = "Ảnh quá lớn. Chụp lại hoặc chọn ảnh nhỏ hơn."; renderCreate(); return; }
   c.words = []; c.source = "photo"; c.step = "review"; c.name = "Vở ngày " + ddmm(); c.nameAuto = true;
   return runStream({ mode: "photo" }, [c.file], "ONTAP đang đọc ảnh và lấy từ vựng. Thường mất 15–60 giây.");
+}
+
+async function startQueued(c) {
+  const r = c.queue.shift();
+  c.queueN = (c.queueN || 0) + 1;
+  c.topic = r.topic; c.count = r.count; c.words = []; c.step = "review"; c.source = "topic"; c.error = "";
+  c.name = capFirst(r.topic); c.nameAuto = true;
+  const part = c.queueTotal > 1 ? ` (bộ ${c.queueN}/${c.queueTotal})` : "";
+  await runBatches(c, r.kind, r.count, `ONTAP đang chọn ${r.count} ${r.kind === "idioms" ? "idioms" : r.kind === "advanced" ? "từ nâng cao" : "từ"} cho chủ đề “${r.topic}”${part}. Thường mất 10–40 giây.`);
+  if (S.create === c && !c.words.length && c.queue && c.queue.length) {   // chủ đề này không ra từ -> làm tiếp chủ đề sau
+    const msg = c.error || "ONTAP chưa đưa ra từ nào.";
+    await startQueued(c);
+    if (S.create === c && !c.error) { c.error = `Bỏ qua “${r.topic}”: ${msg}`; renderCreate(); }
+  }
 }
 
 async function runStream(req, images, status) {
@@ -1670,10 +1820,19 @@ async function saveCreate() {
   }
   const set = { id: c.editId || newId(), name: (c.name || "").trim() || ("Bộ từ " + ddmm()), words: list.slice(0, 400),
     source: c.source, topic: c.topic || "", level: c.level, createdAt: c.createdAt || Date.now(), example: !!c.example };
+  const old = c.editId && S.sets.find(s => s.id === c.editId);
+  if (old && old.ontap) { set.ontap = 1; set.ontapSeen = old.ontapSeen || []; }   // Ôn Tập: giữ dấu "lấy từ môn Tiếng Anh"
   const btn = $("#c-save"); if (btn) btn.disabled = true;
   try {
     await saveSet(set);
     S.setId = set.id; prefs.setId = set.id; savePrefs();
+    if (c.queue && c.queue.length && !c.editId) {   // Ôn Tập: còn yêu cầu -> làm tiếp bộ sau
+      const nx = Object.assign(newCreate("type"), { queue: c.queue, queueN: c.queueN, queueTotal: c.queueTotal, level: c.level });
+      S.create = nx;
+      toast(`Đã lưu bộ “${set.name}”. ONTAP làm tiếp bộ sau.`);
+      startQueued(nx);
+      return;
+    }
     S.create = null;
     toast(c.expand ? `Đã thêm ${added} từ vào “${set.name}”.` : c.editId ? "Đã lưu thay đổi." : `Đã lưu bộ “${set.name}”. Chọn trò để chơi nhé!`);
     go("home");
@@ -3661,6 +3820,7 @@ function start(data) {
   TTS.init();
   render();
   connectStore();
+  if (IN_ONTAP) { const n = syncOntapVocab(); if (n) toast(`Đã lấy thêm ${n} từ từ môn Tiếng Anh.`); }   // Ôn Tập: từ vựng môn Tiếng Anh
   connectAI();
 }
 /* Ôn Tập: trang này chỉ chạy trong khung của Ôn Tập (để biết con nào đang học). Mở thẳng link -> về Ôn Tập. */
